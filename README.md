@@ -248,6 +248,11 @@ Upgrades go through cybercover_ops (`./ops update`), which, before anything is a
   `check_output_log_on_error_with_stderr`, `PortScanner.run_multiple`, `add_task`,
   `add_task_if_domain_exists`, `save_task_result`, `ResourceLock`, the `nuclei-module` identity, the
   `TaskResult` columns) must accept the arguments they pass;
+- runs `tests/test_known_positive.py`: the test stack starts a Grafana with its default password, one
+  real template (`grafana-default-login`, a pinned copy in `tests/known_positive/`) is published "today",
+  and `cybercover_nuclei.run_multiple` must select it, run it with the candidate's Nuclei engine, save
+  exactly this finding as INTERESTING and advance the scan state. Only GitHub and the Artemis database
+  are replaced;
 - checks the configuration: `MODULES_DISABLED_BY_DEFAULT` in `.env` must contain Artemis' current default
   list plus the two Cybercover modules; `artemis/modules/api_scanner.py` must still be absent (our
   `docker-compose.yml` disables its service); `AUTOARCHIVER_MIN_AGE_SECONDS_NOT_INTERESTING` must cover

@@ -13,6 +13,7 @@ services:
       POSTGRES_CONN_STR: postgresql+psycopg2://postgres:postgres@postgres/artemis
       REDIS_CONN_STR: redis://redis:6379/1
       DB_CONN_STR: mongodb://unused  # legacy setting Artemis still requires; not used
+      KNOWN_POSITIVE_TARGET: http://grafana:3000  # tests/test_known_positive.py
     tmpfs:
       - /data
     volumes:
@@ -22,6 +23,18 @@ services:
         condition: service_started
       postgres:
         condition: service_healthy
+      grafana:
+        condition: service_started
+
+  # Deliberately vulnerable target of the known-positive scan (requirements R4.3): a fresh Grafana
+  # accepts its default admin/admin login. Pinned; reachable only inside this test stack.
+  grafana:
+    image: grafana/grafana:13.3.2
+    environment:
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    tmpfs:
+      - /var/lib/grafana
 
   redis:
     image: redis:7.0.5
