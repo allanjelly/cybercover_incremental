@@ -34,7 +34,6 @@ class FakeSession:
         return response
 
 
-
 def _scan_args() -> tuple:
     """Nuclei._scan's scan_using argument, which Artemis removed in 2fee327d (workflows)."""
     try:
@@ -42,6 +41,7 @@ def _scan_args() -> tuple:
     except ImportError:
         return ()
     return (ScanUsing.TEMPLATES,)
+
 
 def _cache_set(cache, key, value, timeout=None):
     cache[key] = value
@@ -246,7 +246,6 @@ def _mock_log():
 
 
 def test_scan_supplies_filtered_custom_templates_without_native_nt(tmp_path):
-
     module = _module()
     custom = tmp_path / "custom.yaml"
     custom.write_text("id: custom")
@@ -272,21 +271,35 @@ def test_scan_supplies_filtered_custom_templates_without_native_nt(tmp_path):
     ]
 
 
-def test_incremental_scan_never_runs_workflows():
-    try:
-        from artemis.modules.nuclei import ScanUsing
-    except ImportError:
-        pytest.skip("this Artemis has no workflows (removed in 2fee327d)")
+@pytest.mark.parametrize("by_keyword", [False, True])
+def test_incremental_scan_never_runs_workflows(by_keyword):
+    """The workflow guard for Artemis before 2fee327d, tested on any Artemis: ScanUsing is replaced by an
+    equivalent enum, so the test never needs to be skipped."""
+    import enum
+
+    from cybercover.modules import cybercover_nuclei as module_code
+
+    class ScanUsing(enum.Enum):
+        TEMPLATES = "templates"
+        WORKFLOWS = "workflows"
+
     module = _module()
     module._incremental = True
     module._custom_template_paths = {"http/custom.yaml": "/tmp/custom.yaml"}
-    with mock.patch("artemis.modules.nuclei.Nuclei._scan", return_value=[]) as parent:
-        assert module._scan(["workflows/x.yaml"], ScanUsing.WORKFLOWS, ["https://example.com"]) == []
+    with mock.patch.object(module_code, "ScanUsing", ScanUsing), mock.patch(
+        "artemis.modules.nuclei.Nuclei._scan", return_value=[]
+    ) as parent:
+        if by_keyword:
+            result = module._scan(
+                templates_or_workflows=["workflows/x.yaml"], scan_using=ScanUsing.WORKFLOWS, targets=["https://example.com"]
+            )
+        else:
+            result = module._scan(["workflows/x.yaml"], ScanUsing.WORKFLOWS, ["https://example.com"])
+    assert result == []
     parent.assert_not_called()
 
 
 def test_scan_keeps_dast_templates_separate():
-
     module = _module()
     module._incremental = True
     module._custom_template_paths = {
@@ -325,7 +338,6 @@ def test_new_release_runs_nuclei_template_updater():
 
 
 def test_empty_selection_does_not_invoke_nuclei():
-
     module = _module()
     module._incremental = True
     with mock.patch("artemis.modules.nuclei.Nuclei._scan", return_value=[]) as parent:
@@ -554,7 +566,6 @@ def test_discovery_uses_latest_release_when_not_yet_installed(_ports_env):
 
 
 def test_dast_scan_uses_filtered_release_templates_without_nt():
-
     module = _module()
     module._incremental = True
     module._custom_template_paths = {"dast/new.yaml": "/tmp/dast/new.yaml"}
@@ -565,7 +576,6 @@ def test_dast_scan_uses_filtered_release_templates_without_nt():
 
 
 def test_dast_scan_without_any_templates_is_skipped(tmp_path):
-
     module = _module()
     module._incremental = True
     with mock.patch("cybercover.modules.cybercover_nuclei.NUCLEI_TEMPLATES_LOCATION", str(tmp_path) + "/"), mock.patch(
@@ -738,7 +748,6 @@ def test_release_list_with_only_ineligible_templates_skips_nuclei(tmp_path):
 
 
 def test_router_excluded_tags_skip_empty_batch():
-
     module = _module()
     module._incremental = True
     module._custom_template_paths = {"http/a.yaml": "/tmp/a.yaml"}

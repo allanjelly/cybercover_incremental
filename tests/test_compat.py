@@ -22,10 +22,11 @@ PACKAGE = Path(__file__).resolve().parent.parent / "cybercover"
 
 
 def _guarded(node: ast.AST, parents: dict) -> bool:
-    """Inside a `try` whose handlers catch ImportError: an optional import."""
+    """In the body of a `try` whose handlers catch ImportError: an optional import. Imports in the
+    handlers, `else` and `finally` (e.g. a fallback import) are required."""
     while node in parents:
-        node = parents[node]
-        if isinstance(node, ast.Try):
+        child, node = node, parents[node]
+        if isinstance(node, ast.Try) and child in node.body:
             for handler in node.handlers:
                 names = [handler.type] if not isinstance(handler.type, ast.Tuple) else list(handler.type.elts)
                 if any(isinstance(n, ast.Name) and n.id in ("ImportError", "ModuleNotFoundError") for n in names):
@@ -56,7 +57,7 @@ def config_settings() -> List[str]:
     return sorted(found)
 
 
-IMPORTS = sorted(set(artemis_imports()))
+IMPORTS = sorted(set(artemis_imports()), key=lambda item: (item[0], item[1], item[2] or ""))
 
 
 def test_the_package_imports_something_from_artemis():
@@ -127,11 +128,118 @@ def test_port_scanner_and_base_methods():
 
 
 def test_shared_infrastructure():
+    from unittest import mock
+
+    from artemis.modules.runtime_configuration.nuclei_configuration import NucleiConfiguration
     from artemis.redis_cache import RedisCache
     from artemis.resource_lock import ResourceLock
+    from artemis.utils import directory_backup
 
     _bind(ResourceLock, res_name="nuclei-module")  # as cybercover_nuclei creates the shared template lock
-    assert RedisCache is not None
+
+    # cybercover_nuclei._cache_add writes `<cache_name>:<key>` with redis.set(..., ex=, nx=True) next to the
+    # stock cache, and reads it back with cache.get: the key layout and the attributes must stay.
+    redis = mock.Mock()
+    redis.set.return_value = True
+    cache = RedisCache(redis, "nuclei-module")
+    assert cache.redis is redis
+    assert isinstance(cache.cache_name, str) and cache.cache_name
+    cache.get("k")
+    assert redis.get.call_args.args[0] == f"{cache.cache_name}:k", redis.get.call_args
+    _bind(cache.set, "k", b"v", timeout=60)
+    import redis as redis_client  # the client Artemis gives RedisCache
+
+    _bind(redis_client.Redis.set, "self", f"{cache.cache_name}:k", b"v", ex=60, nx=True)
+    _bind(redis_client.Redis.get, "self", f"{cache.cache_name}:k")
+
+    _bind(directory_backup, "/root/nuclei-templates/", "/root/.config/nuclei/", logger=None)
+    severities = NucleiConfiguration().get_severity_options()
+    assert isinstance(severities, list) and severities, severities
+
+
+def test_order_of_the_stock_nuclei_scans():
+    """cybercover_nuclei._scan cannot see which of the stock scans it runs: it relies on their order. The
+    first scan without -dast is the main scan of the targets (all new templates); every later one is a
+    scan of homepage links (only the templates of NUCLEI_TEMPLATES_TO_RUN_ON_HOMEPAGE_LINKS). If Artemis
+    changed this order, new templates would run against the links only and the main scan would be cut
+    down, with no error: findings would be missed silently."""
+    from unittest import mock
+
+    from karton.core import Task
+
+    from artemis.binds import Service, TaskType
+    from artemis.modules import nuclei as nuclei_module
+    from artemis.modules.nuclei import DAST_SCANNING, Nuclei
+    from artemis.modules.runtime_configuration.nuclei_configuration import NucleiConfiguration
+
+    try:
+        from artemis.modules.nuclei import ScanUsing  # Artemis before 2fee327d
+    except ImportError:
+        ScanUsing = None
+
+    task = Task(
+        {"type": TaskType.SERVICE, "service": Service.HTTP, "receiver": "nuclei"},
+        payload={"host": "target.example", "port": 80, "ssl": False},
+        payload_persistent={"original_target": "target.example"},
+    )
+    target = nuclei_module.get_target_url(task)
+    link = target.rstrip("/") + "/page"
+
+    module = Nuclei.__new__(Nuclei)
+    for name in ("db", "redis", "cache"):
+        setattr(module, name, mock.MagicMock())
+    module.requests_per_second_for_current_tasks = 0
+    module._template_lists = {}
+    module._dast_templates = {**{keyword: [] for keyword in DAST_SCANNING}, "other": []}
+    module._nuclei_templates_to_skip_probabilistically_set = set()
+    module._nuclei_templates_or_workflows_to_skip_probabilistically_set = set()
+    module._workflows = []
+    module.get_runtime_configuration = mock.Mock(return_value=NucleiConfiguration())
+    module._get_nuclei_router_flags = mock.Mock(return_value=[])
+    module._get_links = mock.Mock(return_value=[link])
+
+    scans = []
+
+    def record(templates=None, *args, **kwargs):
+        if templates is None:
+            templates = kwargs.pop("templates_or_workflows", None)
+        if ScanUsing is not None:
+            kind = args[0] if args else kwargs.get("scan_using")
+            if kind == ScanUsing.WORKFLOWS:
+                return []  # incremental scans skip workflows
+            targets = args[1] if len(args) > 1 else kwargs["targets"]
+        else:
+            targets = args[0] if args else kwargs["targets"]
+        scans.append(("-dast" in kwargs.get("extra_nuclei_args", []), list(targets)))
+        return []
+
+    module._scan = record
+    with mock.patch.object(Nuclei, "log", new_callable=mock.PropertyMock):
+        module.run_multiple([task])
+
+    main = [targets for is_dast, targets in scans if not is_dast]
+    assert main, scans
+    assert main[0] == [target], f"the first scan without -dast must be the main scan of the targets: {scans}"
+    for targets in main[1:]:
+        assert target not in targets and all(t.startswith(link) for t in targets), (
+            f"a later scan without -dast must be a scan of homepage links: {scans}"
+        )
+    dast = [targets for is_dast, targets in scans if is_dast]
+    assert dast and all(t.startswith(target) for t in dast[0]), f"the first -dast scan is of the targets: {scans}"
+    for targets in dast[1:]:
+        assert all(t.startswith(link) for t in targets), f"a later -dast scan must be of homepage links: {scans}"
+
+
+def test_original_target_is_kept_in_the_persistent_payload():
+    """stock_results and the client keys read payload_persistent["original_target"], set by the classifier
+    and copied by Karton to every derived task."""
+    from artemis.modules.classifier import Classifier
+
+    # The service tasks (host and port) are what cybercover_nuclei and cybercover_port_scanner receive.
+    source = inspect.getsource(Classifier._create_service_task)
+    assert re.search(r"payload_persistent\s*=\s*\{.{0,300}?\"original_target\"", source, re.S), (
+        "the classifier's service tasks no longer carry payload_persistent original_target"
+    )
 
 
 def test_task_result_columns():

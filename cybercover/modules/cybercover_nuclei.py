@@ -220,15 +220,18 @@ class CybercoverNuclei(Nuclei):
 
     def _scan(  # type: ignore[override]
         self,
-        templates: List[str],
+        templates: Optional[List[str]] = None,
         *args: Any,
         **kwargs: Any,
     ) -> List[Dict[str, Any]]:
         """args are (scan_using, targets, ...) on Artemis before 2fee327d and (targets, ...) since;
-        they are passed on unchanged. Incremental scans never run workflows."""
+        they are passed on unchanged, also when given by keyword. Incremental scans never run workflows."""
+        if templates is None:
+            templates = kwargs.pop("templates_or_workflows", None)  # the keyword before 2fee327d
         if not self._incremental:
             return super()._scan(templates, *args, **kwargs)
-        if ScanUsing is not None and args and args[0] == ScanUsing.WORKFLOWS:
+        scan_using = args[0] if args and ScanUsing is not None and isinstance(args[0], ScanUsing) else kwargs.get("scan_using")
+        if ScanUsing is not None and scan_using == ScanUsing.WORKFLOWS:
             return []
         extra_nuclei_args = list(kwargs.get("extra_nuclei_args", []))
         is_dast = "-dast" in extra_nuclei_args

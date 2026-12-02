@@ -247,10 +247,15 @@ Upgrades go through cybercover_ops (`./ops update`), which, before anything is a
   the stock methods the modules override or call (`Nuclei._scan`, `run_multiple`, `_get_links`,
   `check_output_log_on_error_with_stderr`, `PortScanner.run_multiple`, `add_task`,
   `add_task_if_domain_exists`, `save_task_result`, `ResourceLock`, the `nuclei-module` identity, the
-  `TaskResult` columns) must accept the arguments they pass;
+  `TaskResult` columns, the Redis cache layout `_cache_add` writes next to the stock cache,
+  `directory_backup`, `get_severity_options`) must accept the arguments they pass. It also runs the stock
+  `Nuclei.run_multiple` and checks the order of its scans, which `_scan` relies on to tell the main scan
+  from the homepage-link scans (a change would silently cut findings), and that the classifier still sets
+  `original_target` in the persistent payload;
 - runs `tests/test_known_positive.py`: the test stack starts a Grafana with its default password, one
-  real template (`grafana-default-login`, a pinned copy in `tests/known_positive/`) is published "today",
-  and `cybercover_nuclei.run_multiple` must select it, run it with the candidate's Nuclei engine, save
+  real template (`grafana-default-login`, a pinned copy in `tests/known_positive/`) is published "today"
+  next to one published "yesterday" (already scanned), and `cybercover_nuclei.run_multiple` must select
+  only today's, run it with the candidate's Nuclei engine, save
   exactly this finding as INTERESTING and advance the scan state. Only GitHub and the Artemis database
   are replaced;
 - checks the configuration: `MODULES_DISABLED_BY_DEFAULT` in `.env` must contain Artemis' current default

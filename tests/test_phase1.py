@@ -8,17 +8,8 @@ import pytest
 from sqlalchemy import create_engine  # type: ignore
 
 from test_all import _ports_env  # noqa: F401 - shared fixture
-from test_all import DAY, _domain_task, _module, _port_scanner, _set_state, _stored, _task, _template
+from test_all import DAY, _domain_task, _module, _port_scanner, _scan_args, _set_state, _stored, _task, _template
 
-
-
-def _scan_args() -> tuple:
-    """Nuclei._scan's scan_using argument, which Artemis removed in 2fee327d (workflows)."""
-    try:
-        from artemis.modules.nuclei import ScanUsing
-    except ImportError:
-        return ()
-    return (ScanUsing.TEMPLATES,)
 
 def _today():
     return datetime.datetime.now(datetime.timezone.utc).date()
@@ -236,7 +227,6 @@ def test_homepage_links_are_crawled_only_when_needed(incremental, homepage_list,
 
 
 def test_findings_from_main_templates_carry_repository_path():
-
     module = _module()
     module._incremental = True
     module._custom_template_paths = {

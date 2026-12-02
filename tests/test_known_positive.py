@@ -16,17 +16,21 @@ on every upgrade candidate, as part of tests/run_in_docker.sh.
 """
 
 import datetime
+import json
 import os
 import time
 import uuid
 from pathlib import Path
 from unittest import mock
+from urllib.parse import urlsplit
 
 import pytest
 import requests
 
 TARGET = os.environ.get("KNOWN_POSITIVE_TARGET")  # e.g. http://grafana:3000, set by the test stack
 TEMPLATE_PATH = "http/default-logins/grafana/grafana-default-login.yaml"
+# Published yesterday, already scanned then: must not be downloaded again today.
+YESTERDAYS_PATH = "http/cves/2020/CVE-2020-0000.yaml"
 TEMPLATE = (Path(__file__).resolve().parent / "known_positive" / "grafana-default-login.yaml").read_bytes()
 INSTALLED = "v10.5.1"
 READY_TIMEOUT = 180  # seconds; Grafana migrates its database on first start
@@ -109,26 +113,31 @@ def test_incremental_scan_finds_the_default_grafana_login(tmp_path, monkeypatch)
     monkeypatch.setenv("RUNNING_TESTS", "1")
     _nuclei_home(tmp_path, monkeypatch)
 
-    host, port = TARGET.split("://", 1)[1].split(":")
+    url = urlsplit(TARGET)
+    host, port = url.hostname, url.port or (443 if url.scheme == "https" else 80)
     client = f"known-positive-{uuid.uuid4().hex[:8]}.example"
     task = Task(
         {"type": TaskType.SERVICE, "service": Service.HTTP, "receiver": "cybercover_nuclei"},
-        payload={"host": host, "port": int(port), "ssl": False},
+        payload={"host": host, "port": int(port), "ssl": url.scheme == "https"},
         payload_persistent={"original_target": client},
     )
     today = datetime.datetime.now(datetime.timezone.utc).date()
     state = ScanStateStore()
     state.set_versions([endpoint_key(task)], INSTALLED, today - datetime.timedelta(days=1))
     module = _module(state)
+    # Yesterday's snapshot of .new-additions, as the scan of yesterday stored it: today's list minus this
+    # one is what the same-release scan runs.
+    yesterday = (today - datetime.timedelta(days=1)).isoformat()
+    module.cache.set(f"cybercover:additions:{yesterday}:{INSTALLED}", json.dumps([YESTERDAYS_PATH]).encode())
 
     with mock.patch.object(module_code, "installed_templates_version", return_value=INSTALLED), mock.patch.object(
-        module_code, "get_daily_additions", return_value={TEMPLATE_PATH}
+        module_code, "get_daily_additions", return_value={TEMPLATE_PATH, YESTERDAYS_PATH}
     ), mock.patch.object(module_code, "get_template_contents", return_value={TEMPLATE_PATH: TEMPLATE}) as download, mock.patch.object(
         type(module), "_update_templates_if_needed", lambda self, installed: installed
     ):
         module.run_multiple([task])
 
-    assert download.call_args.args[0] == {TEMPLATE_PATH}, "template selection did not pick today's addition"
+    assert download.call_args.args[0] == {TEMPLATE_PATH}, "template selection must pick only today's new addition"
     saved = [c.kwargs for c in module.db.save_task_result.call_args_list]
     assert len(saved) == 1, saved
     assert saved[0]["status"] == TaskStatus.INTERESTING, saved[0]
